@@ -25,6 +25,8 @@ jobs:
           else
             node tools/check.mjs
           fi
+      - name: HomeHub Card
+        run: node --test tools/test_homehub_card.mjs
 
   smoke:
     name: Browser smoke test
