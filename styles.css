@@ -85,6 +85,8 @@ button { font: inherit; color: inherit; }
 .btn.ghost { background: transparent; border-color: var(--line); }
 .btn.ghost:hover { background: var(--accent-soft); }
 .btn.done { background: transparent; border-color: var(--done); color: var(--done); }
+.btn.with-icon { display: inline-flex; align-items: center; gap: 8px; }
+.btn.with-icon svg { flex: none; }
 
 .progress { margin: 4px 0 16px; }
 .bar { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; }
