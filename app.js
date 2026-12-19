@@ -205,6 +205,10 @@ function setRead(i, value) {
 // ---------- Rendering ----------
 
 const checkSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>';
+// Icons for the today card's buttons (decorative: the button text is the label).
+// A closed book, so Read doesn't look like the reader's Commentary button (open book).
+const readSvg = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>';
+const listenSvg = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>';
 
 // ---------- Group weeks ----------
 
@@ -839,8 +843,8 @@ function render() {
     card.innerHTML = `${label}
       <p class="ref">${escapeHtml(plan[next].ref)}</p>
       <div class="actions">
-        <button class="btn primary" data-open="${next}">Read</button>
-        <button class="btn primary" data-listen="${next}">Listen</button>
+        <button class="btn primary with-icon" data-open="${next}">${readSvg}Read</button>
+        <button class="btn primary with-icon" data-listen="${next}">${listenSvg}Listen</button>
       </div>`;
   }
 
