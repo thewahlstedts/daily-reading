@@ -70,6 +70,8 @@ body {
 main, .top { max-width: 640px; margin: 0 auto; padding: 0 16px; }
 h1, h2 { font-family: var(--serif); font-weight: 600; margin: 0; }
 h1 { font-size: 28px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand img { flex: none; border-radius: 8px; }
 h2 { font-size: 20px; }
 button { font: inherit; color: inherit; }
 
