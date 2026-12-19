@@ -178,6 +178,10 @@ a.set-link { text-decoration: none; }
 .verse.jumped { background: var(--highlight); }
 .review-body .copyright { font: 12px/1.5 var(--sans); color: var(--muted); margin: 8px 4px; }
 .review-body .copyright a { color: var(--accent); }
+/* The week's summary sits right after the title, so it moves with it as the title changes length. */
+#week-title > span { white-space: nowrap; }
+.summary-icon { display: inline-grid; vertical-align: -3px; padding: 4px; color: var(--accent); }
+.week-nav .link-btn { white-space: nowrap; }
 .week-nav { display: flex; align-items: center; gap: 2px; }
 .week-nav .icon-btn { padding: 4px; }
 .week-meta { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
