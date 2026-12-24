@@ -262,7 +262,7 @@ $('#ob-send').addEventListener('click', async () => {
   const error = await window.sendSignInLink(email);
   $('#ob-send').disabled = false;
   if (error) return obMessage(error, true);
-  obMessage(`We emailed a code to ${email}. Enter it below, or tap the link in the email on this device.`);
+  obMessage(`We emailed a code to ${email}. Enter it below${isNative() ? '' : ', or open the link in the email in this browser'}.`);
   $('#ob-paste').hidden = false;
   $('#ob-code').focus();
 });
@@ -279,6 +279,15 @@ $('#ob-code').addEventListener('input', (e) => { if (e.target.value.replace(/\D/
 // Called by sync.js whenever the session changes.
 window.onAuthChanged = () => {
   if (onboarding.open && OB_STEPS[obStep] === 'welcome') showStep(); // also adds the reminder's dot
+};
+
+// Opened from a sign-in email whose link couldn't be used here (sync.js).
+window.onSignInLinkUnused = (message) => {
+  if (!onboarding.open) return false;
+  obStep = 0;
+  showStep();
+  obMessage(message, true);
+  return true;
 };
 
 // Signed in to an account that was already set up elsewhere: its settings are synced in.

@@ -12,15 +12,36 @@ const SYNCED_FIELDS = ['start', 'read', 'translation', 'automark', 'meetDay', 'm
 
 window.SUPABASE_KEY = SUPABASE_KEY;
 
+// A sign-in link only counts in the browser that asked for it, for the address it
+// asked for, so opening an email never changes which account this device syncs with.
+// (Not PKCE: with it, a new account's first link only works for 5 minutes, not an hour.)
+const SIGNIN_KEY = 'daily-reading:signin'; // { email, at } of the last code/link this browser asked for
+const SIGNIN_TTL = 2 * 3600000; // links last an hour (otp_expiry); the server enforces that, this just forgets
+
+function linkWasRequested(params) {
+  try {
+    const asked = JSON.parse(localStorage.getItem(SIGNIN_KEY) || 'null');
+    if (!asked?.email || !(Date.now() - asked.at < SIGNIN_TTL)) return false;
+    // The client has the server check this token before using it, so a made-up email doesn't get through.
+    const payload = params.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const { email } = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))));
+    return email.toLowerCase() === asked.email.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 const sb = window.supabase?.createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' },
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: (url, params) => linkWasRequested(params), flowType: 'implicit' },
 });
 
 let user = null;
 let signingOut = false; // distinguishes a deliberate sign-out from an expired session
 let pushTimer = null;
 let syncing = false;
-// { remoteAt: ISO timestamp of the last remote version we've seen, pushed: JSON of what we last pushed }
+// { userId, email: the account this device's progress belongs to, remoteAt: ISO timestamp of the
+// last remote version we've seen, pushed: JSON of what we last pushed }, or after signing out just
+// { lastUserId }, since the progress stays on the device.
 let meta = loadMeta();
 
 function loadMeta() {
@@ -37,11 +58,14 @@ function syncedSnapshot(s = state) {
   return out;
 }
 
+// Nothing syncs until this device's progress belongs to the signed-in account (startSync()).
+const claimed = () => Boolean(user) && meta.userId === user.id;
+
 const isDirty = () => JSON.stringify(syncedSnapshot()) !== meta.pushed;
 
 // Called by app.js after every local save.
 window.onStateSaved = () => {
-  if (!user || syncing) return;
+  if (!claimed() || syncing) return;
   if (!isDirty()) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(push, 800);
@@ -65,8 +89,9 @@ function bigLoss(data) {
 const guardDialog = $('#sync-guard');
 
 async function push({ force = false } = {}) {
-  if (!user) return;
+  if (!claimed()) return;
   if (!navigator.onLine) return setStatus(OFFLINE);
+  const uid = user.id;
   const data = syncedSnapshot();
   if (!force) {
     if (guardDialog.open) return;
@@ -76,9 +101,10 @@ async function push({ force = false } = {}) {
   setStatus('Syncing…');
   const { data: row, error } = await sb
     .from('progress')
-    .upsert({ user_id: user.id, data }, { onConflict: 'user_id' })
+    .upsert({ user_id: uid, data }, { onConflict: 'user_id' })
     .select('updated_at')
     .single();
+  if (!claimed() || user.id !== uid) return; // the account changed meanwhile
   if (error) return setStatus("Couldn't sync — will retry", true);
   meta.pushed = JSON.stringify(data);
   meta.remoteAt = row.updated_at;
@@ -89,8 +115,11 @@ async function push({ force = false } = {}) {
 // Pull the account's copy and reconcile with this device.
 async function pull({ firstSignIn = false } = {}) {
   if (!user) return;
+  if (!claimed()) return startSync();
   if (!navigator.onLine) return setStatus(OFFLINE);
+  const uid = user.id;
   const { data: row, error } = await sb.from('progress').select('data, updated_at').maybeSingle();
+  if (!claimed() || user.id !== uid) return; // the account changed meanwhile
   if (error) return setStatus("Couldn't reach sync server", true);
 
   if (!row) {
@@ -98,10 +127,7 @@ async function pull({ firstSignIn = false } = {}) {
     return push();
   }
 
-  // Keep only valid synced fields from the server copy.
-  const clean = sanitizeState(row.data);
-  const remote = {};
-  SYNCED_FIELDS.forEach((k) => { if (row.data && k in row.data) remote[k] = clean[k]; });
+  const remote = validRemote(row);
   const remoteNewer = !meta.remoteAt || row.updated_at > meta.remoteAt;
 
   if (!firstSignIn && isDirty() && !remoteNewer) {
@@ -128,6 +154,14 @@ async function pull({ firstSignIn = false } = {}) {
 
   if (remoteNewer) applyRemote(remote, row.updated_at);
   setStatus();
+}
+
+// Keep only valid synced fields from the server copy.
+function validRemote(row) {
+  const clean = sanitizeState(row.data);
+  const remote = {};
+  SYNCED_FIELDS.forEach((k) => { if (row.data && k in row.data) remote[k] = clean[k]; });
+  return remote;
 }
 
 // Replace this device's synced fields with the account's copy.
@@ -160,12 +194,74 @@ $('#sync-guard-keep').addEventListener('click', async () => {
   guardDialog.close();
   const { data: row, error } = await sb.from('progress').select('data, updated_at').maybeSingle();
   if (error || !row) return setStatus("Couldn't reach sync server", true);
-  const clean = sanitizeState(row.data);
-  const remote = {};
-  SYNCED_FIELDS.forEach((k) => { if (row.data && k in row.data) remote[k] = clean[k]; });
-  applyRemote(remote, row.updated_at);
+  applyRemote(validRemote(row), row.updated_at);
   setStatus();
 });
+
+// ---------- Whose progress is on this device ----------
+
+const switchDialog = $('#switch-guard');
+
+const count = (n, one, many) => (n ? `${n} ${n === 1 ? one : many}` : '');
+
+// Signed in: sync, unless this device holds another account's progress. Then ask
+// first, because merging would put one person's notes in someone else's account.
+function startSync() {
+  if (!user || switchDialog.open) return;
+  if (claimed()) return pull();
+  const owner = meta.userId ?? meta.lastUserId;
+  const read = Object.keys(state.read).length, marks = Object.keys(state.marks).length;
+  if (owner && owner !== user.id && (read || marks)) {
+    const what = [count(marks, 'marked verse', 'marked verses'), count(read, 'checkmark', 'checkmarks')].filter(Boolean).join(' and ');
+    $('#switch-guard-text').textContent = `This device has ${what} from another account. Add them to ${user.email}, including any notes? If not, they're removed from this device; whatever had synced is still in the other account.`;
+    setStatus('Waiting to sync');
+    if (guardDialog.open) guardDialog.close();
+    switchDialog.showModal();
+    return;
+  }
+  claim();
+  return pull({ firstSignIn: true });
+}
+
+function claim() {
+  meta = { userId: user.id, email: user.email };
+  saveMeta();
+}
+
+$('#switch-guard-add').addEventListener('click', () => {
+  switchDialog.close();
+  if (!user) return;
+  claim();
+  pull({ firstSignIn: true });
+});
+
+$('#switch-guard-replace').addEventListener('click', async () => {
+  const uid = user?.id;
+  const { data: row, error } = await sb.from('progress').select('data, updated_at').maybeSingle();
+  if (!switchDialog.open || user?.id !== uid) return;
+  if (error) { // still undecided, so nothing has moved
+    $('#switch-guard-text').textContent = "Couldn't reach the sync server. Check your connection and try again.";
+    return;
+  }
+  switchDialog.close();
+  Object.assign(state, { read: {}, marks: {}, metOn: '' });
+  claim();
+  if (row) {
+    applyRemote(validRemote(row), row.updated_at);
+    setStatus();
+    if (state.onboarded) window.onAccountRestored?.();
+    return;
+  }
+  // A brand-new account: set it up from the start, like a first visit.
+  state.onboarded = false;
+  save();
+  render();
+  accountDialog.close();
+  window.startOnboarding?.();
+});
+
+$('#switch-guard-cancel').addEventListener('click', () => signOut({ scope: 'local' }));
+switchDialog.addEventListener('cancel', (e) => { e.preventDefault(); signOut({ scope: 'local' }); }); // Esc or Android's back
 
 // Access token for calling our Supabase functions (licensed Bible text).
 window.getAccessToken = async () => {
@@ -244,7 +340,10 @@ window.sendSignInLink = async (email) => {
     // at the website and the app uses the 6-digit code instead.
     options: { emailRedirectTo: isNative() ? LIVE_URL : location.origin + location.pathname },
   });
-  return error ? error.message : null;
+  if (error) return error.message;
+  // Lets this browser, and no other, use the email's link.
+  try { localStorage.setItem(SIGNIN_KEY, JSON.stringify({ email, at: Date.now() })); } catch {}
+  return null;
 };
 
 // Sign in with the 6-digit code from the email (same email the code was sent to).
@@ -288,14 +387,17 @@ $('#sync-now').addEventListener('click', async () => {
   await pull();
 });
 
-$('#sync-signout').addEventListener('click', async () => {
+async function signOut(options) {
   signingOut = true;
   await window.beforeSignOut?.(); // still signed in, so this device's reminder can be removed
-  await sb.auth.signOut();
-  meta = {};
+  await sb.auth.signOut(options);
+  // The progress stays here, so remember whose it is in case someone else signs in next.
+  const owner = meta.userId ?? meta.lastUserId;
+  meta = owner ? { lastUserId: owner } : {};
   saveMeta();
   signingOut = false;
-});
+}
+$('#sync-signout').addEventListener('click', () => signOut());
 
 // Account screen (header icon, Settings row, expired-session banner).
 const accountDialog = $('#account');
@@ -375,6 +477,25 @@ function showExpired() {
   $('#signin-banner').hidden = false;
 }
 
+// Opened from a sign-in email, but the link wasn't used (see linkWasRequested()) or
+// had expired. Never shows the URL's own error text, since anyone can write that.
+function checkUnusedLink() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const refused = params.has('access_token');
+  if (!refused && !params.has('error_code')) return;
+  if (refused && linkWasRequested(Object.fromEntries(params))) return; // the server couldn't be reached: reloading tries again
+  history.replaceState(null, '', location.pathname + location.search);
+  if (user || keptEmail()) return;
+  const message = refused
+    ? "That link was requested in a different browser or app, so it didn't sign you in here. Opening it also used up the 6-digit code in that email. Get a new code where you want to sign in, and type it there."
+    : 'That sign-in link has expired or was already used. Get a new code and type it in.';
+  planReady.then(() => setTimeout(() => { // after onboarding has had its chance to open
+    if (window.onSignInLinkUnused?.(message)) return;
+    openAccount();
+    setMessage(message, true);
+  }, 0));
+}
+
 // ---------- Usage counts ----------
 
 // So the owner can see how many devices use the app, signed in or not: once per
@@ -441,7 +562,7 @@ if (!sb) {
 } else {
   renderAccount();
   sb.auth.onAuthStateChange((event, session) => {
-    const wasSignedOut = !user;
+    const before = user?.id;
     user = session?.user ?? null;
     renderAccount();
     window.onAuthChanged?.();
@@ -449,13 +570,12 @@ if (!sb) {
     if (!user && (event === 'INITIAL_SESSION' || event === 'SIGNED_OUT')) showExpired();
     setTimeout(pingUsage, 0); // deferred, like pull() below
     setTimeout(checkAdmin, 0);
-    if (user && wasSignedOut) {
+    if (event === 'INITIAL_SESSION') checkUnusedLink();
+    if (user?.id !== before && switchDialog.open) switchDialog.close(); // it asked about someone else
+    if (user && user.id !== before) {
+      try { localStorage.removeItem(SIGNIN_KEY); } catch {}
       // Defer: calling Supabase inside this callback can deadlock the auth client.
-      const firstSignIn = meta.userId !== user.id;
-      meta.userId = user.id;
-      meta.email = user.email;
-      saveMeta();
-      setTimeout(() => pull({ firstSignIn }), 0);
+      setTimeout(startSync, 0);
     }
   });
 
