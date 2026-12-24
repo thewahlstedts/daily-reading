@@ -44,3 +44,7 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/node_modules
         run: node tools/smoke.cjs
+      - name: Sign-in test
+        env:
+          NODE_PATH: ${{ runner.temp }}/node_modules
+        run: node tools/signin.cjs
